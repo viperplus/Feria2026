@@ -55,6 +55,7 @@
     color:#fff8ea;background:linear-gradient(180deg,#bd6737,#8a4b2a);box-shadow:0 8px 24px rgba(90,45,20,.45);
     letter-spacing:2px;transition:transform .15s,filter .2s;animation:btnPulse 2.8s ease-in-out infinite}
   #btn:hover{transform:translateY(-2px);filter:brightness(1.1);animation:none}
+  #btn.cargando{cursor:progress;animation:none;filter:saturate(.55) brightness(.95);transform:none;font-size:17px}
   @keyframes btnPulse{0%,100%{box-shadow:0 8px 24px rgba(90,45,20,.45),0 0 0 0 rgba(233,196,106,0)}50%{box-shadow:0 10px 28px rgba(90,45,20,.5),0 0 0 8px rgba(233,196,106,.12)}}
   button.sec{cursor:pointer;border:1px solid #c9a273;border-radius:999px;padding:13px 26px;
     font-size:15px;font-weight:600;color:#5b4128;background:#efe0c2;letter-spacing:1px}
@@ -498,7 +499,7 @@
 <div id="zoom"><img alt=""></div>
 
 <script>
-window.BUILD='plaza-lote52-20261126';
+window.BUILD='plaza-lote53-20261202';
 window.av=function(u){
   if(!u||/^https?:\/\//i.test(u)||/[?&]v=/.test(u))return u;
   return u+(u.indexOf('?')>=0?'&':'?')+'v='+encodeURIComponent(window.BUILD);
@@ -597,6 +598,22 @@ var GPU=(function(){
   }catch(err){return {bajo:true,nombre:''};}
 })();
 function anisoMax(){return GPU.bajo?2:renderer.capabilities.getMaxAnisotropy();}
+/* cuenta lo que falta cargar: el botón de entrada espera a que esté todo listo */
+var CARGA={total:0,hechas:0,t0:performance.now(),lista:false};
+(function(){
+  function envolver(proto){
+    if(!proto||!proto.load)return;
+    var l=proto.load;
+    proto.load=function(url,ok,prog,err){
+      CARGA.total++;var fin=false;function hecho(){if(!fin){fin=true;CARGA.hechas++;}}
+      return l.call(this,url,function(){hecho();if(ok)return ok.apply(this,arguments);},prog,
+        function(){hecho();if(err)return err.apply(this,arguments);});
+    };
+  }
+  envolver(THREE.TextureLoader.prototype);
+  if(THREE.FontLoader)envolver(THREE.FontLoader.prototype);
+  if(THREE.GLTFLoader)envolver(THREE.GLTFLoader.prototype);
+})();
 if(GPU.bajo)(function(){
   var Std=THREE.MeshStandardMaterial,ok=new THREE.MeshLambertMaterial();
   var M=function(par){
@@ -2660,19 +2677,28 @@ function slotTex(s){
 /* Las fotos se decodifican fuera del hilo principal (createImageBitmap) y se suben a la placa
    de a una por cuadro, apenas cargan. Antes cada foto se decodificaba y subía la primera vez
    que entraba en cámara: eso trababa la feria 20–50 ms cada vez que girabas hacia un stand. */
-var SUBIR_TEX=[];
+var SUBIR_TEX=[],TEX_MAX=GPU.bajo?640:1024;
 function cargarTextura(url,cb){
   function clasico(){new THREE.TextureLoader().load(url,function(t){SUBIR_TEX.push(t);cb(t);});}
   if(!window.createImageBitmap||!window.fetch){clasico();return;}
+  CARGA.total++;
   fetch(url).then(function(r){if(!r.ok)throw 0;return r.blob();})
     .then(function(b){return createImageBitmap(b,{imageOrientation:'flipY'});})
-    .then(function(bmp){var t=new THREE.Texture(bmp);t.flipY=false;t.needsUpdate=true;SUBIR_TEX.push(t);cb(t);})
-    .catch(clasico);
+    .then(function(bmp){
+      /* se achica antes de subirla (también fuera del hilo principal): en la pared no hace falta más */
+      var k=TEX_MAX/Math.max(bmp.width,bmp.height);
+      if(k>=1)return bmp;
+      return createImageBitmap(bmp,{resizeWidth:Math.round(bmp.width*k),resizeHeight:Math.round(bmp.height*k),resizeQuality:'high'})
+        .then(function(chica){bmp.close();return chica;},function(){return bmp;});
+    })
+    .then(function(bmp){var t=new THREE.Texture(bmp);t.flipY=false;t.needsUpdate=true;SUBIR_TEX.push(t);CARGA.hechas++;cb(t);})
+    .catch(function(){CARGA.hechas++;clasico();});
 }
 function subirTexturas(){
   if(!SUBIR_TEX.length)return;
-  var t0=performance.now();
-  while(SUBIR_TEX.length&&performance.now()-t0<4)renderer.initTexture(SUBIR_TEX.shift());
+  /* en la portada sube varias por cuadro; recorriendo, una sola por cuadro para no trabar */
+  var t0=performance.now(),lim=started?2:12,n=0;
+  while(SUBIR_TEX.length&&performance.now()-t0<lim&&(!started||n<1)){renderer.initTexture(SUBIR_TEX.shift());n++;}
 }
 var use3D=(location.protocol==='http:'||location.protocol==='https:');
 var screenObjs=SCREENS.map(function(s){
@@ -4683,6 +4709,25 @@ function medirRendimiento(){
   }else PERF.buenas=0;
 }
 
+/* botón de entrada: «Cargando la feria… N %» hasta que estén las fotos subidas y los shaders listos */
+(function(){
+  var b=document.getElementById('btn');if(!b)return;
+  var txt=b.textContent,compilado=false;
+  b.disabled=true;b.classList.add('cargando');
+  var iv=setInterval(function(){
+    if(started){clearInterval(iv);return;}
+    var faltan=CARGA.total-CARGA.hechas,cola=SUBIR_TEX.length,
+        tarde=performance.now()-CARGA.t0>40000;
+    if((faltan<=0&&cola===0&&CARGA.total>0)||tarde){
+      if(!compilado){compilado=true;try{renderer.compile(scene,camera);}catch(e){}return;}
+      clearInterval(iv);CARGA.lista=true;
+      b.disabled=false;b.classList.remove('cargando');b.textContent=txt;
+      return;
+    }
+    var pct=Math.min(99,Math.floor(100*(CARGA.hechas)/Math.max(1,CARGA.total+cola)));
+    b.textContent='CARGANDO LA FERIA… '+pct+' %';
+  },200);
+})();
 applyQuality();
 animate();
 
