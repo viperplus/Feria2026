@@ -542,7 +542,7 @@
 <div id="zoom"><img alt=""></div>
 
 <script>
-window.BUILD='plaza-lote54-20261202';
+window.BUILD='plaza-lote55-20261202';
 window.av=function(u){
   if(!u||/^https?:\/\//i.test(u)||/[?&]v=/.test(u))return u;
   return u+(u.indexOf('?')>=0?'&':'?')+'v='+encodeURIComponent(window.BUILD);
@@ -2918,7 +2918,7 @@ function vidToggle(o){
 function hitScreen(px,py){
   for(var i=0;i<screenObjs.length;i++){
     var o=screenObjs[i];
-    if(o.visible&&inQuad(px,py,o.pts)){vidToggle(o);return true;}
+    if(o.visible&&o.pts&&inQuad(px,py,o.pts)){vidToggle(o);return true;}
   }
   return false;
 }
@@ -2984,9 +2984,9 @@ function updateScreens(){
       pts.push({x:(p.x*.5+.5)*innerWidth, y:(-p.y*.5+.5)*innerHeight});
     }
     var vis=false;
-    if(ok){
-      if(use3D){ vis=!tapado; o.pts=pts; }
-      else if(!tapado){
+    if(use3D){ vis=!tapado; o.pts=ok?pts:null; }   /* de muy cerca alguna esquina queda detrás: igual se ve */
+    else if(ok){
+      if(!tapado){
         var src=[[0,0],[o.w,0],[o.w,o.h],[0,o.h]], A=[], b=[];
         for(i=0;i<4;i++){
           var X=src[i][0], Y=src[i][1], x=pts[i].x, y=pts[i].y;
@@ -3105,7 +3105,11 @@ document.addEventListener('pointerlockchange',function(){
   locked=document.pointerLockElement===renderer.domElement;
   if(locked)document.body.classList.remove('libre');
   document.body.classList.toggle('unlocked',!locked);
-  if(started){ overlay.classList.toggle('hide',locked); if(!locked)btn.textContent='REANUDAR';}
+  if(started){
+    var enVisor=modalEl.classList.contains('show')||uiOpen()||Date.now()<_volviendoDeVisor;
+    if(locked)overlay.classList.add('hide');
+    else if(!enVisor){overlay.classList.remove('hide');btn.textContent='REANUDAR';}
+  }
 });
 document.addEventListener('mousedown',function(e){
   if(document.getElementById('modal').classList.contains('show'))return;
@@ -3315,9 +3319,11 @@ function openModal(html){
   mbox.innerHTML=html;modalEl.classList.add('show');
   if(document.pointerLockElement){try{document.exitPointerLock();}catch(e){}}
 }
+var _volviendoDeVisor=0;
 function closeModal(){
   modalEl.classList.remove('show');mbox.className='mbox';
   stopMedia(mbox);
+  volverAlRecorrido();
 }
 function openMediaModal(s){
   /* Visor de una sede: fotos y videos a la izquierda (flechas, miniaturas), ficha a la derecha. */
@@ -3849,6 +3855,16 @@ function pauseGame(){
   dragging=false;pauseScreens();
   if(document.pointerLockElement){try{document.exitPointerLock();}catch(e){}}
 }
+/* al cerrar un visor o panel: se vuelve directo a la plaza (sin pasar por la pantalla de pausa);
+   si el navegador no deja capturar el mouse otra vez, se sigue con la mirada libre */
+function volverAlRecorrido(){
+  if(!started||isTouch)return;
+  overlay.classList.add('hide');
+  if(freeLook||locked||!renderer.domElement.requestPointerLock)return;
+  _volviendoDeVisor=Date.now()+700;
+  pedirCaptura();
+  setTimeout(function(){if(started&&!locked&&!modalEl.classList.contains('show')&&!uiOpen())entrarMiradaLibre();},500);
+}
 function resumeGame(){
   if(!started||isTouch||freeLook||locked||!renderer.domElement.requestPointerLock)return;
   pedirCaptura();
@@ -3948,7 +3964,7 @@ function openNav(){
 }
 function closeNav(resume){
   navEl.classList.remove('show');
-  if(resume)resumeGame();
+  volverAlRecorrido();
 }
 navQ.addEventListener('input',renderNav);
 navB.addEventListener('click',function(e){
